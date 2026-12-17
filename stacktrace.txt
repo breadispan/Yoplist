@@ -1,0 +1,8 @@
+$gitPath = "C:\Program Files\cmder\vendor\git-for-windows\cmd"
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+if ($userPath -notlike "*$gitPath*") {
+    [Environment]::SetEnvironmentVariable("Path", "$userPath;$gitPath", "User")
+}
+
+git --version
+where.exe git

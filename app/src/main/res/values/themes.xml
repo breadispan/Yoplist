@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.Yoplist" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
