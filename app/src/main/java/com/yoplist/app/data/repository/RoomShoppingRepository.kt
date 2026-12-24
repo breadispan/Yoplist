@@ -79,10 +79,13 @@ class RoomShoppingRepository @Inject constructor(
                 flowOf(FrozenSnapshotCodec.decodePromotion(currentListEntity.frozenPromotionJson))
             }
 
-            combine(itemsFlow, activePromoFlow) { itemEntities, domainPromo ->
+            combine(itemsFlow, activePromoFlow, promotionDao.observeActive()) { itemEntities, domainPromo, promoEntities ->
                 val domainList = currentListEntity.toDomain()
                 val domainItems = itemEntities.map { it.toDomain() }
-                val summary = calculator.calculate(domainItems, domainPromo)
+                val domainPromos = promoEntities.map { it.toDomain() }
+                // Resuelve las promociones de catálogo asignadas individualmente.
+                val individualPromotions = domainPromos.associateBy { it.id }
+                val summary = calculator.calculate(domainItems, domainPromo, individualPromotions)
                 val allDomainLists = meta.allLists.map { it.toDomain() }
                 ActiveShoppingSession(
                     list = domainList,
@@ -90,7 +93,7 @@ class RoomShoppingRepository @Inject constructor(
                     summary = summary,
                     activePromotion = domainPromo,
                     allTags = meta.tags.map { it.toDomain() },
-                    allPromotions = meta.promotions.map { it.toDomain() },
+                    allPromotions = domainPromos,
                     activeLists = allDomainLists.filter { it.status == ListStatus.ACTIVE },
                     allLists = allDomainLists
                 )
@@ -158,98 +161,137 @@ class RoomShoppingRepository @Inject constructor(
 
     override suspend fun addItem(
         listId: String,
-        unitPrice: Money,
+        unitPrice: Money?,
         quantity: BigDecimal,
         description: String?,
         tag: Tag?,
         inputSource: InputSource
-    ) {
-        require(unitPrice > Money.ZERO) { "El precio debe ser mayor a cero" }
+    ): OperationResult {
+        require(unitPrice == null || unitPrice > Money.ZERO) { "El precio debe ser mayor a cero" }
         require(quantity > BigDecimal.ZERO) { "La cantidad debe ser mayor a cero" }
 
-        database.withTransaction {
-            val list = listDao.getById(listId) ?: return@withTransaction
-            if (list.status != ListStatus.ACTIVE.name) return@withTransaction
+        return runCatching {
+            database.withTransaction {
+                val list = listDao.getById(listId) ?: return@withTransaction OperationResult.Rejected
+                if (list.status != ListStatus.ACTIVE.name) return@withTransaction OperationResult.Rejected
 
-            val now = System.currentTimeMillis()
-            val nextSortOrder = (itemDao.getMaxSortOrder(listId) ?: 0L) + 1L
-            val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+                val now = System.currentTimeMillis()
+                val nextSortOrder = (itemDao.getMaxSortOrder(listId) ?: 0L) + 1L
+                val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
 
-            val item = ShoppingItem(
-                id = UUID.randomUUID().toString(),
-                unitPrice = unitPrice,
-                quantity = quantity,
-                description = cleanDescription,
-                tagId = tag?.id,
-                tagName = tag?.name,
-                discount = null,
-                isDiscountActive = true,
-                inputSource = inputSource,
-                needsReview = false
-            )
+                val item = ShoppingItem(
+                    id = UUID.randomUUID().toString(),
+                    unitPrice = unitPrice,
+                    quantity = quantity,
+                    description = cleanDescription,
+                    tagId = tag?.id,
+                    tagName = tag?.name,
+                    discount = null,
+                    isDiscountActive = true,
+                    inputSource = inputSource,
+                    needsReview = false
+                )
 
-            itemDao.insert(item.toEntity(listId = listId, createdAt = now, sortOrder = nextSortOrder))
-            if (tag != null) {
-                tagDao.incrementUsage(tag.id)
+                itemDao.insert(item.toEntity(listId = listId, createdAt = now, sortOrder = nextSortOrder))
+                if (tag != null) {
+                    tagDao.incrementUsage(tag.id)
+                }
+                listDao.touchUpdatedAt(listId, now)
+                OperationResult.Success
             }
-            listDao.touchUpdatedAt(listId, now)
-        }
+        }.getOrElse { OperationResult.Failure(it) }
     }
 
-    override suspend fun updateItemQuantity(itemId: String, newQuantity: BigDecimal) {
-        if (newQuantity <= BigDecimal.ZERO) return
-        database.withTransaction {
-            val existing = itemDao.getById(itemId) ?: return@withTransaction
-            val list = listDao.getById(existing.listId) ?: return@withTransaction
-            if (list.status != ListStatus.ACTIVE.name) return@withTransaction
+    override suspend fun adjustItemQuantity(itemId: String, delta: BigDecimal): OperationResult {
+        if (delta == BigDecimal.ZERO) return OperationResult.Rejected
+        return runCatching {
+            database.withTransaction {
+                val existing = itemDao.getById(itemId) ?: return@withTransaction OperationResult.Rejected
+                val list = listDao.getById(existing.listId) ?: return@withTransaction OperationResult.Rejected
+                if (list.status != ListStatus.ACTIVE.name) return@withTransaction OperationResult.Rejected
 
-            itemDao.update(
-                existing.copy(
-                    quantityDecimal = newQuantity.stripTrailingZeros().toPlainString()
+                // La cantidad se lee dentro de la transacción para que dos toques
+                // rápidos consecutivos no calculen ambos desde el mismo valor viejo.
+                val current = BigDecimal(existing.quantityDecimal)
+                val next = current.add(delta)
+                if (next <= BigDecimal.ZERO) return@withTransaction OperationResult.Rejected
+
+                itemDao.update(
+                    existing.copy(
+                        quantityDecimal = next.stripTrailingZeros().toPlainString()
+                    )
                 )
-            )
-            listDao.touchUpdatedAt(existing.listId, System.currentTimeMillis())
-        }
+                listDao.touchUpdatedAt(existing.listId, System.currentTimeMillis())
+                OperationResult.Success
+            }
+        }.getOrElse { OperationResult.Failure(it) }
+    }
+
+    override suspend fun setItemQuantity(itemId: String, newQuantity: BigDecimal): OperationResult {
+        if (newQuantity <= BigDecimal.ZERO) return OperationResult.Rejected
+        return runCatching {
+            database.withTransaction {
+                val existing = itemDao.getById(itemId) ?: return@withTransaction OperationResult.Rejected
+                val list = listDao.getById(existing.listId) ?: return@withTransaction OperationResult.Rejected
+                if (list.status != ListStatus.ACTIVE.name) return@withTransaction OperationResult.Rejected
+
+                itemDao.update(
+                    existing.copy(
+                        quantityDecimal = newQuantity.stripTrailingZeros().toPlainString()
+                    )
+                )
+                listDao.touchUpdatedAt(existing.listId, System.currentTimeMillis())
+                OperationResult.Success
+            }
+        }.getOrElse { OperationResult.Failure(it) }
     }
 
     override suspend fun updateItemDetails(
         itemId: String,
-        unitPrice: Money,
+        unitPrice: Money?,
         quantity: BigDecimal,
         description: String?,
         tag: Tag?,
         discount: ItemDiscount?,
-        isDiscountActive: Boolean
-    ) {
-        if (unitPrice <= Money.ZERO || quantity <= BigDecimal.ZERO) return
-        database.withTransaction {
-            val existing = itemDao.getById(itemId) ?: return@withTransaction
-            val list = listDao.getById(existing.listId) ?: return@withTransaction
-            if (list.status != ListStatus.ACTIVE.name) return@withTransaction
+        isDiscountActive: Boolean,
+        individualPromotionId: String?
+    ): OperationResult {
+        if (unitPrice != null && unitPrice <= Money.ZERO) return OperationResult.Rejected
+        if (quantity <= BigDecimal.ZERO) return OperationResult.Rejected
+        return runCatching {
+            database.withTransaction {
+                val existing = itemDao.getById(itemId) ?: return@withTransaction OperationResult.Rejected
+                val list = listDao.getById(existing.listId) ?: return@withTransaction OperationResult.Rejected
+                if (list.status != ListStatus.ACTIVE.name) return@withTransaction OperationResult.Rejected
 
-            val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
-            val updatedDomain = existing.toDomain().copy(
-                unitPrice = unitPrice,
-                quantity = quantity,
-                description = cleanDescription,
-                tagId = tag?.id,
-                tagName = tag?.name,
-                discount = discount,
-                isDiscountActive = isDiscountActive
-            )
-
-            itemDao.update(
-                updatedDomain.toEntity(
-                    listId = existing.listId,
-                    createdAt = existing.createdAt,
-                    sortOrder = existing.sortOrder
+                val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+                // Exclusividad: un descuento de producto limpia la promo de catálogo individual.
+                val resolvedPromotionId = if (discount != null) null else individualPromotionId
+                val updatedDomain = existing.toDomain().copy(
+                    unitPrice = unitPrice,
+                    quantity = quantity,
+                    description = cleanDescription,
+                    tagId = tag?.id,
+                    tagName = tag?.name,
+                    discount = discount,
+                    isDiscountActive = isDiscountActive,
+                    individualPromotionId = resolvedPromotionId
                 )
-            )
-            if (tag != null && tag.id != existing.tagId) {
-                tagDao.incrementUsage(tag.id)
+
+                itemDao.update(
+                    updatedDomain.toEntity(
+                        listId = existing.listId,
+                        createdAt = existing.createdAt,
+                        sortOrder = existing.sortOrder
+                    )
+                )
+                if (tag != null && tag.id != existing.tagId) {
+                    tagDao.incrementUsage(tag.id)
+                }
+                listDao.touchUpdatedAt(existing.listId, System.currentTimeMillis())
+                OperationResult.Success
             }
-            listDao.touchUpdatedAt(existing.listId, System.currentTimeMillis())
-        }
+        }.getOrElse { OperationResult.Failure(it) }
     }
 
     override suspend fun toggleItemDiscount(itemId: String) {
@@ -263,6 +305,34 @@ class RoomShoppingRepository @Inject constructor(
             listDao.touchUpdatedAt(existing.listId, System.currentTimeMillis())
         }
     }
+
+    override suspend fun setIndividualPromotion(itemId: String, promotionId: String?): OperationResult =
+        runCatching {
+            database.withTransaction {
+                val existing = itemDao.getById(itemId) ?: return@withTransaction OperationResult.Rejected
+                val list = listDao.getById(existing.listId) ?: return@withTransaction OperationResult.Rejected
+                if (list.status != ListStatus.ACTIVE.name) return@withTransaction OperationResult.Rejected
+
+                if (promotionId != null) {
+                    val promo = promotionDao.getById(promotionId)
+                        ?: return@withTransaction OperationResult.Rejected
+                    if (promo.isArchived) return@withTransaction OperationResult.Rejected
+                }
+
+                // La promoción de catálogo es excluyente con el descuento de producto.
+                itemDao.update(
+                    existing.copy(
+                        individualPromotionId = promotionId,
+                        discountType = null,
+                        discountValue = null,
+                        discountPerUnit = false,
+                        isDiscountActive = true
+                    )
+                )
+                listDao.touchUpdatedAt(existing.listId, System.currentTimeMillis())
+                OperationResult.Success
+            }
+        }.getOrElse { OperationResult.Failure(it) }
 
     override suspend fun deleteItem(itemId: String): DeletedItemRecord? =
         database.withTransaction {
@@ -312,7 +382,6 @@ class RoomShoppingRepository @Inject constructor(
         tagDao.insert(created)
         return created.toDomain()
     }
-
     override suspend fun renameTag(tagId: String, newName: String) {
         val cleanName = newName.trim()
         if (cleanName.isEmpty()) return
@@ -323,13 +392,15 @@ class RoomShoppingRepository @Inject constructor(
         tagDao.deleteById(tagId)
     }
 
-    override suspend fun setListPromotion(listId: String, promotionId: String?) {
-        database.withTransaction {
-            val list = listDao.getById(listId) ?: return@withTransaction
-            if (list.status != ListStatus.ACTIVE.name) return@withTransaction
-            listDao.updateActivePromotion(listId, promotionId, System.currentTimeMillis())
-        }
-    }
+    override suspend fun setListPromotion(listId: String, promotionId: String?): OperationResult =
+        runCatching {
+            database.withTransaction {
+                val list = listDao.getById(listId) ?: return@withTransaction OperationResult.Rejected
+                if (list.status != ListStatus.ACTIVE.name) return@withTransaction OperationResult.Rejected
+                listDao.updateActivePromotion(listId, promotionId, System.currentTimeMillis())
+                OperationResult.Success
+            }
+        }.getOrElse { OperationResult.Failure(it) }
 
     override suspend fun savePromotion(promotion: PaymentPromotion) {
         promotionDao.insert(promotion.toEntity(isArchived = false))
@@ -339,30 +410,32 @@ class RoomShoppingRepository @Inject constructor(
         promotionDao.archiveById(promotionId)
     }
 
-    override suspend fun finalizeList(listId: String, realTicketTotal: Money?) {
-        database.withTransaction {
-            val list = listDao.getById(listId) ?: return@withTransaction
-            if (list.status != ListStatus.ACTIVE.name) return@withTransaction
+    override suspend fun finalizeList(listId: String, realTicketTotal: Money?): OperationResult =
+        runCatching {
+            database.withTransaction {
+                val list = listDao.getById(listId) ?: return@withTransaction OperationResult.Rejected
+                if (list.status != ListStatus.ACTIVE.name) return@withTransaction OperationResult.Rejected
 
-            val items = itemDao.getByListId(listId).map { it.toDomain() }
-            val promo = list.activePromotionId
-                ?.let { promotionDao.getById(it) }
-                ?.takeIf { !it.isArchived }
-                ?.toDomain()
-            val summary = calculator.calculate(items, promo)
-            val now = System.currentTimeMillis()
+                val items = itemDao.getByListId(listId).map { it.toDomain() }
+                val allPromos = promotionDao.getActive().map { it.toDomain() }
+                val promo = list.activePromotionId
+                    ?.let { promoId -> allPromos.firstOrNull { it.id == promoId } }
+                val individualPromotions = allPromos.associateBy { it.id }
+                val summary = calculator.calculate(items, promo, individualPromotions)
+                val now = System.currentTimeMillis()
 
-            listDao.finalizeList(
-                listId = listId,
-                status = ListStatus.FINALIZED.name,
-                finalizedAt = now,
-                updatedAt = now,
-                frozenPromotionJson = promo?.let(FrozenSnapshotCodec::encodePromotion),
-                frozenSummaryJson = FrozenSnapshotCodec.encodeSummary(summary, promo),
-                realTicketTotalCents = realTicketTotal?.cents
-            )
-        }
-    }
+                listDao.finalizeList(
+                    listId = listId,
+                    status = ListStatus.FINALIZED.name,
+                    finalizedAt = now,
+                    updatedAt = now,
+                    frozenPromotionJson = promo?.let(FrozenSnapshotCodec::encodePromotion),
+                    frozenSummaryJson = FrozenSnapshotCodec.encodeSummary(summary, promo),
+                    realTicketTotalCents = realTicketTotal?.cents
+                )
+                OperationResult.Success
+            }
+        }.getOrElse { OperationResult.Failure(it) }
 
     override suspend fun reopenList(listId: String) {
         database.withTransaction {
@@ -459,11 +532,11 @@ class RoomShoppingRepository @Inject constructor(
 
     private suspend fun seedStarterTagsIfEmpty() {
         val starter = listOf(
-            "Almacén" to 0xFF006D5B,
-            "Lácteos" to 0xFF1565C0,
-            "Limpieza" to 0xFF6A1B9A,
-            "Carnicería" to 0xFFC62828,
-            "Verdulería" to 0xFF2E7D32
+            "Almacén" to 0xFFD8A7A7,
+            "Lácteos" to 0xFFA8BBCB,
+            "Limpieza" to 0xFFC5B4D8,
+            "Carnicería" to 0xFFC68F82,
+            "Verdulería" to 0xFFA3B18A
         )
         starter.forEach { (name, color) ->
             if (tagDao.findByNameIgnoreCase(name) == null) {

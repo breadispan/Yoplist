@@ -13,6 +13,9 @@ interface PaymentPromotionDao {
     @Query("SELECT * FROM payment_promotions WHERE isArchived = 0 ORDER BY name ASC")
     fun observeActive(): Flow<List<PaymentPromotionEntity>>
 
+    @Query("SELECT * FROM payment_promotions WHERE isArchived = 0 ORDER BY name ASC")
+    suspend fun getActive(): List<PaymentPromotionEntity>
+
     @Query("SELECT * FROM payment_promotions WHERE id = :promotionId")
     suspend fun getById(promotionId: String): PaymentPromotionEntity?
 

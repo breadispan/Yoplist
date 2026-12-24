@@ -2,6 +2,7 @@ package com.yoplist.app.ui.shopping
 
 import com.yoplist.app.data.repository.ActiveShoppingSession
 import com.yoplist.app.data.repository.DeletedItemRecord
+import com.yoplist.app.data.repository.OperationResult
 import com.yoplist.app.data.repository.ShoppingRepository
 import com.yoplist.domain.calculator.PurchaseCalculator
 import com.yoplist.domain.model.FrozenListSummary
@@ -95,6 +96,63 @@ class ShoppingViewModelTest {
     }
 
     @Test
+    fun `name only item is created without price`() = runTest {
+        val collector = launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+
+        viewModel.onAmountChanged("")
+        viewModel.onDescriptionChanged("Pan")
+        viewModel.onAddManualItem()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(1, state.session?.items?.size)
+        val created = state.session?.items?.first()
+        assertNotNull(created)
+        assertEquals("Pan", created?.description)
+        assertNull(created?.unitPrice)
+        assertEquals(Money.ZERO, state.session?.summary?.checkoutTotal)
+        assertEquals("", state.draft.amountInput)
+        assertEquals("", state.draft.descriptionInput)
+
+        collector.cancel()
+    }
+
+    @Test
+    fun `blank amount without description shows error and does not insert item`() = runTest {
+        val collector = launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+
+        viewModel.onAmountChanged("")
+        viewModel.onDescriptionChanged("   ")
+        viewModel.onAddManualItem()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(0, state.session?.items?.size)
+        assertNotNull(state.draft.amountError)
+
+        collector.cancel()
+    }
+
+    @Test
+    fun `invalid amount with description shows error and does not insert item`() = runTest {
+        val collector = launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+
+        viewModel.onAmountChanged("0")
+        viewModel.onDescriptionChanged("Pan")
+        viewModel.onAddManualItem()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(0, state.session?.items?.size)
+        assertNotNull(state.draft.amountError)
+
+        collector.cancel()
+    }
+
+    @Test
     fun `increment quantity recalculates total and delete supports undo`() = runTest {
         val collector = launch { viewModel.uiState.collect {} }
         val capturedEvents = mutableListOf<ShoppingUiEvent>()
@@ -141,7 +199,7 @@ class ShoppingViewModelTest {
             rawQuantity = "1",
             description = "Café",
             tag = null,
-            discount = ItemDiscount.TwoForOne,
+            discount = ItemDiscount.BuyNPayM.TWO_FOR_ONE,
             isDiscountActive = true
         )
         advanceUntilIdle()
@@ -171,10 +229,12 @@ class ShoppingViewModelTest {
         advanceUntilIdle()
 
         val summary = viewModel.uiState.value.session!!.summary
+        // El ítem tiene 2x1 activo: la promoción de lista NO se acumula con la
+        // individual (exclusividad de FASE 1), por lo que no hay reintegro.
         assertEquals(Money.fromPesos(10_000), summary.checkoutTotal)
-        assertEquals(Money.fromPesos(2_000), summary.estimatedCashback)
-        assertTrue(summary.promotionCapReached)
-        assertEquals(Money.fromPesos(8_000), summary.estimatedNetCost)
+        assertEquals(Money.ZERO, summary.estimatedCashback)
+        assertFalse(summary.promotionCapReached)
+        assertEquals(Money.fromPesos(10_000), summary.estimatedNetCost)
 
         collector.cancel()
     }
@@ -212,6 +272,60 @@ class ShoppingViewModelTest {
         collector.cancel()
     }
 
+    @Test
+    fun `rapid quantity increments accumulate atomically`() = runTest {
+        val collector = launch { viewModel.uiState.collect {} }
+        advanceUntilIdle()
+
+        viewModel.onAmountChanged("1000")
+        viewModel.onAddManualItem()
+        advanceUntilIdle()
+
+        // Dos toques rápidos consecutivos usando el MISMO ítem capturado antes
+        // de que el estado se refresque: la cantidad final debe ser 3, no 2.
+        val staleItem = viewModel.uiState.value.session!!.items.first()
+        viewModel.onIncrementQuantity(staleItem)
+        viewModel.onIncrementQuantity(staleItem)
+        advanceUntilIdle()
+
+        assertEquals(
+            BigDecimal(3),
+            viewModel.uiState.value.session!!.items.first().quantity.stripTrailingZeros()
+        )
+        assertEquals(Money.fromPesos(3_000), viewModel.uiState.value.session?.summary?.checkoutTotal)
+
+        collector.cancel()
+    }
+
+    @Test
+    fun `adding item to non active list keeps draft and reports rejection`() = runTest {
+        val collector = launch { viewModel.uiState.collect {} }
+        val capturedEvents = mutableListOf<ShoppingUiEvent>()
+        val eventCollector = launch { viewModel.events.collect { capturedEvents += it } }
+        advanceUntilIdle()
+
+        viewModel.onAmountChanged("2500")
+        viewModel.onDescriptionChanged("Arroz")
+        advanceUntilIdle()
+
+        // Simula la carrera: la lista deja de estar activa antes de que se confirme la escritura.
+        fakeRepo.setListStatus(ListStatus.FINALIZED)
+
+        viewModel.onAddManualItem()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(0, state.session?.items?.size)
+        // El borrador NO se limpia porque la escritura no se confirmó.
+        assertEquals("2500", state.draft.amountInput)
+        assertEquals("Arroz", state.draft.descriptionInput)
+        assertFalse(state.draft.isSubmitting)
+        assertTrue(capturedEvents.any { it is ShoppingUiEvent.ShowMessage })
+
+        collector.cancel()
+        eventCollector.cancel()
+    }
+
     private class FakeShoppingRepository(
         private val calculator: PurchaseCalculator
     ) : ShoppingRepository {
@@ -228,6 +342,10 @@ class ShoppingViewModelTest {
         private val tagsFlow = MutableStateFlow(listOf(Tag(id = "t1", name = "Almacén")))
         private val promosFlow = MutableStateFlow<List<PaymentPromotion>>(emptyList())
         private var counter = 0
+
+        fun setListStatus(status: ListStatus) {
+            listFlow.value = listFlow.value.copy(status = status)
+        }
 
         override fun observeActiveSession(): Flow<ActiveShoppingSession> =
             combine(listFlow, itemsFlow, tagsFlow, promosFlow) { list, items, tags, promos ->
@@ -256,13 +374,13 @@ class ShoppingViewModelTest {
 
         override suspend fun addItem(
             listId: String,
-            unitPrice: Money,
+            unitPrice: Money?,
             quantity: BigDecimal,
             description: String?,
             tag: Tag?,
             inputSource: InputSource
-        ) {
-            if (listFlow.value.status != ListStatus.ACTIVE) return
+        ): OperationResult {
+            if (listFlow.value.status != ListStatus.ACTIVE) return OperationResult.Rejected
             counter += 1
             val newItem = ShoppingItem(
                 id = "item-$counter",
@@ -274,25 +392,44 @@ class ShoppingViewModelTest {
                 inputSource = inputSource
             )
             itemsFlow.value = listOf(newItem) + itemsFlow.value
+            return OperationResult.Success
         }
 
-        override suspend fun updateItemQuantity(itemId: String, newQuantity: BigDecimal) {
-            if (listFlow.value.status != ListStatus.ACTIVE) return
+        override suspend fun adjustItemQuantity(itemId: String, delta: BigDecimal): OperationResult {
+            if (listFlow.value.status != ListStatus.ACTIVE) return OperationResult.Rejected
+            val current = itemsFlow.value.firstOrNull { it.id == itemId } ?: return OperationResult.Rejected
+            val next = current.quantity.add(delta)
+            if (next <= BigDecimal.ZERO) return OperationResult.Rejected
+            itemsFlow.value = itemsFlow.value.map {
+                if (it.id == itemId) it.copy(quantity = next) else it
+            }
+            return OperationResult.Success
+        }
+
+        override suspend fun setItemQuantity(itemId: String, newQuantity: BigDecimal): OperationResult {
+            if (listFlow.value.status != ListStatus.ACTIVE) return OperationResult.Rejected
+            if (newQuantity <= BigDecimal.ZERO) return OperationResult.Rejected
+            if (itemsFlow.value.none { it.id == itemId }) return OperationResult.Rejected
             itemsFlow.value = itemsFlow.value.map {
                 if (it.id == itemId) it.copy(quantity = newQuantity) else it
             }
+            return OperationResult.Success
         }
 
         override suspend fun updateItemDetails(
             itemId: String,
-            unitPrice: Money,
+            unitPrice: Money?,
             quantity: BigDecimal,
             description: String?,
             tag: Tag?,
             discount: ItemDiscount?,
-            isDiscountActive: Boolean
-        ) {
-            if (listFlow.value.status != ListStatus.ACTIVE) return
+            isDiscountActive: Boolean,
+            individualPromotionId: String?
+        ): OperationResult {
+            if (listFlow.value.status != ListStatus.ACTIVE) return OperationResult.Rejected
+            if (unitPrice != null && unitPrice <= Money.ZERO) return OperationResult.Rejected
+            if (quantity <= BigDecimal.ZERO) return OperationResult.Rejected
+            if (itemsFlow.value.none { it.id == itemId }) return OperationResult.Rejected
             itemsFlow.value = itemsFlow.value.map {
                 if (it.id == itemId) {
                     it.copy(
@@ -302,12 +439,14 @@ class ShoppingViewModelTest {
                         tagId = tag?.id,
                         tagName = tag?.name,
                         discount = discount,
-                        isDiscountActive = isDiscountActive
+                        isDiscountActive = isDiscountActive,
+                        individualPromotionId = if (discount != null) null else individualPromotionId
                     )
                 } else {
                     it
                 }
             }
+            return OperationResult.Success
         }
 
         override suspend fun toggleItemDiscount(itemId: String) {
@@ -319,6 +458,26 @@ class ShoppingViewModelTest {
                     it
                 }
             }
+        }
+
+        override suspend fun setIndividualPromotion(itemId: String, promotionId: String?): OperationResult {
+            if (listFlow.value.status != ListStatus.ACTIVE) return OperationResult.Rejected
+            if (itemsFlow.value.none { it.id == itemId }) return OperationResult.Rejected
+            if (promotionId != null && promosFlow.value.none { it.id == promotionId }) {
+                return OperationResult.Rejected
+            }
+            itemsFlow.value = itemsFlow.value.map {
+                if (it.id == itemId) {
+                    it.copy(
+                        individualPromotionId = promotionId,
+                        discount = null,
+                        isDiscountActive = true
+                    )
+                } else {
+                    it
+                }
+            }
+            return OperationResult.Success
         }
 
         override suspend fun deleteItem(itemId: String): DeletedItemRecord? {
@@ -340,9 +499,10 @@ class ShoppingViewModelTest {
 
         override suspend fun deleteTag(tagId: String) = Unit
 
-        override suspend fun setListPromotion(listId: String, promotionId: String?) {
-            if (listFlow.value.status != ListStatus.ACTIVE) return
+        override suspend fun setListPromotion(listId: String, promotionId: String?): OperationResult {
+            if (listFlow.value.status != ListStatus.ACTIVE) return OperationResult.Rejected
             listFlow.value = listFlow.value.copy(activePromotionId = promotionId)
+            return OperationResult.Success
         }
 
         override suspend fun savePromotion(promotion: PaymentPromotion) {
@@ -353,7 +513,8 @@ class ShoppingViewModelTest {
             promosFlow.value = promosFlow.value.filterNot { it.id == promotionId }
         }
 
-        override suspend fun finalizeList(listId: String, realTicketTotal: Money?) {
+        override suspend fun finalizeList(listId: String, realTicketTotal: Money?): OperationResult {
+            if (listFlow.value.status != ListStatus.ACTIVE) return OperationResult.Rejected
             val activePromo = promosFlow.value.firstOrNull { it.id == listFlow.value.activePromotionId }
             val summary = calculator.calculate(itemsFlow.value, activePromo)
             listFlow.value = listFlow.value.copy(
@@ -373,6 +534,7 @@ class ShoppingViewModelTest {
                     estimatedNetCost = summary.estimatedNetCost
                 )
             )
+            return OperationResult.Success
         }
 
         override suspend fun reopenList(listId: String) {

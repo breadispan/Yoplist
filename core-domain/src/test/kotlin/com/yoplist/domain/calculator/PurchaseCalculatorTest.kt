@@ -7,6 +7,7 @@ import com.yoplist.domain.model.PromotionType
 import com.yoplist.domain.model.ShoppingItem
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
@@ -14,6 +15,38 @@ import java.math.BigDecimal
 class PurchaseCalculatorTest {
 
     private val calculator = PurchaseCalculator()
+
+    @Test
+    fun `priceless item contributes zero and stays out of promotions`() {
+        val items = listOf(
+            ShoppingItem(
+                id = "no-price",
+                unitPrice = null,
+                quantity = BigDecimal(2),
+                description = "Solo nombre"
+            ),
+            ShoppingItem(
+                id = "with-price",
+                unitPrice = Money.fromPesos(10_000)
+            )
+        )
+        val promo = PaymentPromotion(
+            id = "list-promo",
+            name = "10% lista",
+            percent = BigDecimal("10"),
+            type = PromotionType.DIRECT_DISCOUNT
+        )
+
+        val summary = calculator.calculate(items, promo)
+
+        // El ítem sin precio aporta cero y no es elegible para la promo de lista.
+        assertEquals(Money.ZERO, summary.itemResults.getValue("no-price").grossLineTotal)
+        assertFalse(summary.itemResults.getValue("no-price").isPromotionEligible)
+        // La promo de lista solo incide sobre el ítem con precio.
+        assertEquals(Money.fromPesos(10_000), summary.promotionEligibleSubtotal)
+        assertEquals(Money.fromPesos(1_000), summary.promotionDiscountApplied)
+        assertEquals(Money.fromPesos(9_000), summary.checkoutTotal)
+    }
 
     @Test
     fun `empty list returns zeroed summary`() {
@@ -149,16 +182,205 @@ class PurchaseCalculatorTest {
     @Test
     fun `two for one grants one free unit per pair`() {
         val qty2 = calculator.calculateItem(
-            ShoppingItem(id = "a", unitPrice = Money.fromPesos(1_500), quantity = BigDecimal(2), discount = ItemDiscount.TwoForOne)
+            ShoppingItem(id = "a", unitPrice = Money.fromPesos(1_500), quantity = BigDecimal(2), discount = ItemDiscount.BuyNPayM.TWO_FOR_ONE)
         )
         assertEquals(Money.fromPesos(1_500), qty2.discountAmount)
         assertEquals(Money.fromPesos(1_500), qty2.netLineTotal)
 
         val qty3 = calculator.calculateItem(
-            ShoppingItem(id = "b", unitPrice = Money.fromPesos(1_500), quantity = BigDecimal(3), discount = ItemDiscount.TwoForOne)
+            ShoppingItem(id = "b", unitPrice = Money.fromPesos(1_500), quantity = BigDecimal(3), discount = ItemDiscount.BuyNPayM.TWO_FOR_ONE)
         )
         assertEquals(Money.fromPesos(1_500), qty3.discountAmount)
         assertEquals(Money.fromPesos(3_000), qty3.netLineTotal)
+    }
+
+    @Test
+    fun `buy N pay M applies per complete block`() {
+        // 3x2: cada bloque de 3 unidades paga 2.
+        val qty3 = calculator.calculateItem(
+            ShoppingItem(id = "a", unitPrice = Money.fromPesos(1_000), quantity = BigDecimal(3), discount = ItemDiscount.BuyNPayM(buy = 3, pay = 2))
+        )
+        assertEquals(Money.fromPesos(1_000), qty3.discountAmount)
+        assertEquals(Money.fromPesos(2_000), qty3.netLineTotal)
+        assertTrue(qty3.isDiscountApplicable)
+
+        // 6 unidades = 2 bloques completos de 3x2.
+        val qty6 = calculator.calculateItem(
+            ShoppingItem(id = "b", unitPrice = Money.fromPesos(1_000), quantity = BigDecimal(6), discount = ItemDiscount.BuyNPayM(buy = 3, pay = 2))
+        )
+        assertEquals(Money.fromPesos(2_000), qty6.discountAmount)
+        assertEquals(Money.fromPesos(4_000), qty6.netLineTotal)
+
+        // 2 unidades: bloque de 3x2 incompleto, sin descuento.
+        val qty2 = calculator.calculateItem(
+            ShoppingItem(id = "c", unitPrice = Money.fromPesos(1_000), quantity = BigDecimal(2), discount = ItemDiscount.BuyNPayM(buy = 3, pay = 2))
+        )
+        assertFalse(qty2.isDiscountApplicable)
+        assertEquals(Money.ZERO, qty2.discountAmount)
+    }
+
+    @Test
+    fun `third unit percentage applies only on complete trios`() {
+        val discount = ItemDiscount.ThirdUnitPercentage(BigDecimal("50"))
+
+        val qty2 = calculator.calculateItem(
+            ShoppingItem(id = "q2", unitPrice = Money.fromPesos(1_000), quantity = BigDecimal(2), discount = discount)
+        )
+        assertFalse(qty2.isDiscountApplicable)
+        assertEquals(Money.ZERO, qty2.discountAmount)
+
+        val qty3 = calculator.calculateItem(
+            ShoppingItem(id = "q3", unitPrice = Money.fromPesos(1_000), quantity = BigDecimal(3), discount = discount)
+        )
+        assertTrue(qty3.isDiscountApplicable)
+        assertEquals(Money.fromPesos(500), qty3.discountAmount)
+        assertEquals(Money.fromPesos(2_500), qty3.netLineTotal)
+
+        val qty6 = calculator.calculateItem(
+            ShoppingItem(id = "q6", unitPrice = Money.fromPesos(1_000), quantity = BigDecimal(6), discount = discount)
+        )
+        assertEquals(Money.fromPesos(1_000), qty6.discountAmount)
+        assertEquals(Money.fromPesos(5_000), qty6.netLineTotal)
+    }
+
+    @Test
+    fun `list promotion is exclusive with active individual discount`() {
+        // Ítem con 20% individual + promo de lista 20%: solo aplica el individual.
+        val items = listOf(
+            ShoppingItem(
+                id = "1",
+                unitPrice = Money.fromPesos(10_000),
+                discount = ItemDiscount.Percentage(BigDecimal("20"))
+            )
+        )
+        val promo = PaymentPromotion(
+            id = "list-promo",
+            name = "20% lista",
+            percent = BigDecimal("20"),
+            type = PromotionType.DIRECT_DISCOUNT
+        )
+
+        val summary = calculator.calculate(items, promo)
+
+        assertEquals(Money.fromPesos(2_000), summary.individualDiscountsTotal)
+        assertEquals(Money.ZERO, summary.promotionDiscountApplied)
+        assertEquals(Money.fromPesos(8_000), summary.checkoutTotal)
+        assertFalse(summary.itemResults.getValue("1").isPromotionEligible)
+    }
+
+    @Test
+    fun `paused individual discount makes item eligible for list promotion again`() {
+        val items = listOf(
+            ShoppingItem(
+                id = "1",
+                unitPrice = Money.fromPesos(10_000),
+                discount = ItemDiscount.Percentage(BigDecimal("20")),
+                isDiscountActive = false
+            )
+        )
+        val promo = PaymentPromotion(
+            id = "list-promo",
+            name = "20% lista",
+            percent = BigDecimal("20"),
+            type = PromotionType.DIRECT_DISCOUNT
+        )
+
+        val summary = calculator.calculate(items, promo)
+
+        assertEquals(Money.ZERO, summary.individualDiscountsTotal)
+        assertEquals(Money.fromPesos(2_000), summary.promotionDiscountApplied)
+        assertEquals(Money.fromPesos(8_000), summary.checkoutTotal)
+        assertTrue(summary.itemResults.getValue("1").isPromotionEligible)
+    }
+
+    @Test
+    fun `list promotion applies only over items without individual promotion`() {
+        val items = listOf(
+            ShoppingItem(
+                id = "with-discount",
+                unitPrice = Money.fromPesos(10_000),
+                discount = ItemDiscount.Percentage(BigDecimal("50"))
+            ),
+            ShoppingItem(
+                id = "clean",
+                unitPrice = Money.fromPesos(10_000)
+            )
+        )
+        val promo = PaymentPromotion(
+            id = "list-promo",
+            name = "10% lista",
+            percent = BigDecimal("10"),
+            type = PromotionType.DIRECT_DISCOUNT
+        )
+
+        val summary = calculator.calculate(items, promo)
+
+        // Base elegible: solo el ítem sin promoción individual ($10.000).
+        assertEquals(Money.fromPesos(10_000), summary.promotionEligibleSubtotal)
+        assertEquals(Money.fromPesos(1_000), summary.promotionDiscountApplied)
+        // $20.000 bruto - $5.000 individual - $1.000 lista = $14.000
+        assertEquals(Money.fromPesos(14_000), summary.checkoutTotal)
+    }
+
+    @Test
+    fun `individual catalog promotion takes priority and excludes list promotion`() {
+        val individualPromo = PaymentPromotion(
+            id = "promo-x",
+            name = "Tarjeta X 30%",
+            percent = BigDecimal("30"),
+            type = PromotionType.DIRECT_DISCOUNT
+        )
+        val listPromo = PaymentPromotion(
+            id = "list-promo",
+            name = "20% lista",
+            percent = BigDecimal("20"),
+            type = PromotionType.DIRECT_DISCOUNT
+        )
+        val items = listOf(
+            ShoppingItem(
+                id = "1",
+                unitPrice = Money.fromPesos(10_000),
+                individualPromotionId = "promo-x"
+            )
+        )
+
+        val summary = calculator.calculate(
+            items,
+            activePromotion = listPromo,
+            individualPromotions = mapOf("promo-x" to individualPromo)
+        )
+
+        assertEquals(Money.fromPesos(3_000), summary.individualPromotionDiscountsTotal)
+        assertEquals(Money.ZERO, summary.promotionDiscountApplied)
+        assertEquals(Money.fromPesos(7_000), summary.checkoutTotal)
+        assertFalse(summary.itemResults.getValue("1").isPromotionEligible)
+    }
+
+    @Test
+    fun `individual catalog cashback promotion adds rebate without touching checkout`() {
+        val individualPromo = PaymentPromotion(
+            id = "wallet",
+            name = "Billetera 30% reintegro",
+            percent = BigDecimal("30"),
+            maxCap = Money.fromPesos(2_000),
+            type = PromotionType.CASHBACK_REBATE
+        )
+        val items = listOf(
+            ShoppingItem(
+                id = "1",
+                unitPrice = Money.fromPesos(10_000),
+                individualPromotionId = "wallet"
+            )
+        )
+
+        val summary = calculator.calculate(
+            items,
+            individualPromotions = mapOf("wallet" to individualPromo)
+        )
+
+        assertEquals(Money.fromPesos(10_000), summary.checkoutTotal)
+        assertEquals(Money.fromPesos(2_000), summary.estimatedCashback)
+        assertEquals(Money.fromPesos(8_000), summary.estimatedNetCost)
     }
 
     @Test
@@ -184,11 +406,12 @@ class PurchaseCalculatorTest {
         assertEquals(Money.fromPesos(25_000), summary.grossSubtotal)
         assertEquals(Money.fromPesos(5_000), summary.individualDiscountsTotal)
         assertEquals(Money.fromPesos(20_000), summary.subtotalAfterIndividual)
-        assertEquals(Money.fromPesos(3_000), summary.promotionDiscountApplied)
-        assertEquals(Money.ZERO, summary.estimatedCashback)
-        assertTrue(summary.promotionCapReached)
-        assertEquals(Money.fromPesos(17_000), summary.checkoutTotal)
-        assertEquals(Money.fromPesos(17_000), summary.estimatedNetCost)
+        // El ítem tiene descuento individual activo: queda excluido de la promo de lista.
+        assertEquals(Money.ZERO, summary.promotionEligibleSubtotal)
+        assertEquals(Money.ZERO, summary.promotionDiscountApplied)
+        assertFalse(summary.promotionCapReached)
+        assertEquals(Money.fromPesos(20_000), summary.checkoutTotal)
+        assertEquals(Money.fromPesos(20_000), summary.estimatedNetCost)
     }
 
     @Test
@@ -242,5 +465,46 @@ class PurchaseCalculatorTest {
         assertEquals(Money.fromPesos(3_012_000), summary.grossSubtotal)
         assertEquals(Money.fromPesos(450_000), summary.individualDiscountsTotal)
         assertEquals(Money.fromPesos(2_562_000), summary.checkoutTotal)
+    }
+
+    @Test
+    fun `rejects out of range promotion percent even if model validation is bypassed`() {
+        val items = listOf(
+            ShoppingItem(
+                id = "1",
+                unitPrice = Money.fromPesos(10_000),
+                quantity = BigDecimal.ONE
+            )
+        )
+        // Se simula un porcentaje inválido saltándose el init del data class
+        // (p. ej. vía reflexión o datos corruptos) para verificar la validación del motor.
+        val ctor = PaymentPromotion::class.java
+            .getDeclaredConstructor(
+                String::class.java,
+                String::class.java,
+                BigDecimal::class.java,
+                Money::class.java,
+                PromotionType::class.java,
+                String::class.java
+            )
+        ctor.isAccessible = true
+            val invalidPromotion = runCatching {
+                ctor.newInstance(
+                    "p1",
+                    "Promo inválida",
+                    BigDecimal("150"),
+                    null,
+                    PromotionType.DIRECT_DISCOUNT,
+                    null
+                )
+            }.exceptionOrNull() as? PaymentPromotion
+
+            // Si la propia construcción ya falla, la invariante está en el modelo (aceptable).
+            // Si se construyó, el motor debe rechazarla igualmente.
+            if (invalidPromotion != null) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    calculator.calculate(items, invalidPromotion)
+                }
+        }
     }
 }

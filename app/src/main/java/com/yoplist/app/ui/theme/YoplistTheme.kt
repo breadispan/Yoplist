@@ -7,37 +7,60 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.isSystemInDarkTheme
 
+/**
+ * Paleta desaturada de etiquetas (FASE 6). Exclusiva para colores de tags.
+ */
+val TagPalette = listOf(
+    0xFFD8A7A7,
+    0xFFC68F82,
+    0xFFA8BBCB,
+    0xFF899EAD,
+    0xFFE8D9A8,
+    0xFFE9DFAF,
+    0xFFC5B4D8,
+    0xFFB69AAA,
+    0xFFA3B18A,
+    0xFFAFC8B5
+)
+
+/** Colores fijos especificados por la UI (no derivan del tema). */
+object YoplistColors {
+    val InputBarBackground = Color(0xFFDEDEDE)
+    val CardSelected = Color(0xFFE8EAF6)
+    val CardDoubleTapFlash = Color(0xFFFFEBEE)
+}
+
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF006D5B),
+    primary = Color(0xFF5B5F66),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFB2F0E1),
-    onPrimaryContainer = Color(0xFF00201A),
-    secondary = Color(0xFF3F6374),
+    primaryContainer = Color(0xFFDEDEDE),
+    onPrimaryContainer = Color(0xFF1C1D20),
+    secondary = Color(0xFF5C6470),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFC2E8FC),
-    onSecondaryContainer = Color(0xFF001F2A),
-    background = Color(0xFFF6F8F7),
-    onBackground = Color(0xFF171D1B),
+    secondaryContainer = Color(0xFFE2E4E8),
+    onSecondaryContainer = Color(0xFF1F2429),
+    background = Color(0xFFF6F7F8),
+    onBackground = Color(0xFF1A1C1E),
     surface = Color.White,
-    onSurface = Color(0xFF171D1B),
-    surfaceVariant = Color(0xFFE7ECEA),
-    onSurfaceVariant = Color(0xFF404946),
+    onSurface = Color(0xFF1A1C1E),
+    surfaceVariant = Color(0xFFE4E6E9),
+    onSurfaceVariant = Color(0xFF44474C),
     error = Color(0xFFBA1A1A)
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF6ADAC2),
-    onPrimary = Color(0xFF00382E),
-    primaryContainer = Color(0xFF005143),
-    onPrimaryContainer = Color(0xFFB2F0E1),
-    secondary = Color(0xFFA7CCE0),
-    onSecondary = Color(0xFF0A3444),
-    background = Color(0xFF101513),
-    onBackground = Color(0xFFE0E4E2),
-    surface = Color(0xFF171D1B),
-    onSurface = Color(0xFFE0E4E2),
-    surfaceVariant = Color(0xFF28312E),
-    onSurfaceVariant = Color(0xFFBEC9C4)
+    primary = Color(0xFFC4C6CC),
+    onPrimary = Color(0xFF2D2F35),
+    primaryContainer = Color(0xFF3A3D43),
+    onPrimaryContainer = Color(0xFFE0E2E6),
+    secondary = Color(0xFFBAC6D4),
+    onSecondary = Color(0xFF23303C),
+    background = Color(0xFF121316),
+    onBackground = Color(0xFFE2E2E5),
+    surface = Color(0xFF1A1C1E),
+    onSurface = Color(0xFFE2E2E5),
+    surfaceVariant = Color(0xFF2B2E33),
+    onSurfaceVariant = Color(0xFFC4C6CC)
 )
 
 @Composable

@@ -7,6 +7,7 @@ import com.yoplist.domain.model.PaymentPromotion
 import com.yoplist.domain.model.PromotionType
 import com.yoplist.domain.model.ShoppingItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,10 +45,13 @@ class FrozenSnapshotCodecTest {
         assertNotNull(decodedSummary)
         assertEquals(Money.fromPesos(20_000), decodedSummary!!.grossSubtotal)
         assertEquals(Money.fromPesos(2_000), decodedSummary.individualDiscountsTotal)
+        // El ítem tiene descuento individual activo: queda excluido de la promo
+        // de lista, por lo que el reintegro ya no aplica sobre él.
+        assertEquals(Money.ZERO, decodedSummary.promotionEligibleSubtotal)
         assertEquals(Money.fromPesos(18_000), decodedSummary.checkoutTotal)
-        assertEquals(Money.fromPesos(5_000), decodedSummary.estimatedCashback)
-        assertTrue(decodedSummary.promotionCapReached)
-        assertEquals(Money.fromPesos(13_000), decodedSummary.estimatedNetCost)
+        assertEquals(Money.ZERO, decodedSummary.estimatedCashback)
+        assertFalse(decodedSummary.promotionCapReached)
+        assertEquals(Money.fromPesos(18_000), decodedSummary.estimatedNetCost)
         assertEquals("Billetera 30%", decodedSummary.promotionName)
     }
 }

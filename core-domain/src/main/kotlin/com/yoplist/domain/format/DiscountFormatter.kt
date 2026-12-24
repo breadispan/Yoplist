@@ -16,6 +16,9 @@ object DiscountFormatter {
         is ItemDiscount.SecondUnitPercentage ->
             "-${discount.percent.stripTrailingZeros().toPlainString()}% 2da u."
 
-        ItemDiscount.TwoForOne -> "2x1"
+        is ItemDiscount.ThirdUnitPercentage ->
+            "-${discount.percent.stripTrailingZeros().toPlainString()}% 3ra u."
+
+        is ItemDiscount.BuyNPayM -> "${discount.buy}x${discount.pay}"
     }
 }

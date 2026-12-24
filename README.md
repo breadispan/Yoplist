@@ -1,13 +1,13 @@
 # Yoplist
 
-**Versión actual:** `0.1.0` (`versionCode 1`)  
+**Versión actual:** `0.3` (`versionCode 3`)  
 **Plataforma:** Android (`minSdk 26` / `targetSdk 35`) · **Moneda:** Peso argentino (`ARS`)
 
 **Yoplist** es una aplicación Android *offline-first* pensada para registrar y controlar el gasto de una compra presencial mientras recorrés el supermercado o comercio con una sola mano, conociendo antes de llegar a la caja cuánto vas a pagar y cuál será el costo neto tras descuentos y reintegros.
 
 ---
 
-## Qué hace actualmente (`v0.1.0`)
+## Qué hace actualmente (`v0.3`)
 
 - **Ingreso rápido con una sola mano:** barra inferior fija para cargar importes en formato argentino (`1250`, `1.250,50`) sin formularios obligatorios, con opción de sumar descripción y etiqueta.
 - **Cálculo inmediato en cascada:** suma y recalcula al instante cada ítem (`precio × cantidad`), los descuentos individuales y la promoción de medio de pago.

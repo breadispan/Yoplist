@@ -4,7 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yoplist.app.data.repository.ActiveShoppingSession
 import com.yoplist.app.data.repository.DeletedItemRecord
+import com.yoplist.app.data.repository.OperationResult
 import com.yoplist.app.data.repository.ShoppingRepository
+import com.yoplist.app.ui.theme.TagPalette
 import com.yoplist.domain.calculator.PurchaseCalculator
 import com.yoplist.domain.format.ArsAmountParser
 import com.yoplist.domain.model.InputSource
@@ -51,6 +53,15 @@ data class ShoppingUiState(
 sealed interface ShoppingUiEvent {
     data class ShowUndoDelete(val record: DeletedItemRecord) : ShoppingUiEvent
     data class ShowMessage(val message: String) : ShoppingUiEvent
+
+    /** La edición de un ítem se confirmó en la base de datos. */
+    data object ItemUpdated : ShoppingUiEvent
+
+    /** La promoción se guardó (y se aplicó a la compra activa, si correspondía). */
+    data object PromotionSaved : ShoppingUiEvent
+
+    /** La compra se finalizó y quedó en solo lectura. */
+    data object ListFinalized : ShoppingUiEvent
 }
 
 @HiltViewModel
@@ -109,8 +120,13 @@ class ShoppingViewModel @Inject constructor(
         val currentDraft = draftState.value
         if (currentDraft.isSubmitting) return
 
-        val parsedMoney = ArsAmountParser.parsePositiveOrNull(currentDraft.amountInput)
-        if (parsedMoney == null) {
+        // D3: se permite crear el producto con nombre pero sin precio; solo
+        // cuando el importe quedó vacío. Un importe inválido sigue siendo error.
+        val isAmountBlank = currentDraft.amountInput.isBlank()
+        val parsedMoney =
+            if (isAmountBlank) null else ArsAmountParser.parsePositiveOrNull(currentDraft.amountInput)
+        val hasDescription = currentDraft.descriptionInput.isNotBlank()
+        if (parsedMoney == null && (!isAmountBlank || !hasDescription)) {
             draftState.update { it.copy(amountError = "Ingresá un monto válido mayor a 0") }
             return
         }
@@ -121,51 +137,81 @@ class ShoppingViewModel @Inject constructor(
 
         draftState.update { it.copy(isSubmitting = true, amountError = null) }
         viewModelScope.launch {
-            try {
-                repository.addItem(
-                    listId = currentSession.list.id,
-                    unitPrice = parsedMoney,
-                    quantity = BigDecimal.ONE,
-                    description = currentDraft.descriptionInput,
-                    tag = tag,
-                    inputSource = InputSource.MANUAL
-                )
-                draftState.update {
-                    it.copy(
-                        amountInput = "",
-                        descriptionInput = "",
-                        selectedTagId = null,
-                        isSubmitting = false
+            val result = repository.addItem(
+                listId = currentSession.list.id,
+                unitPrice = parsedMoney,
+                quantity = BigDecimal.ONE,
+                description = currentDraft.descriptionInput,
+                tag = tag,
+                inputSource = InputSource.MANUAL
+            )
+            when (result) {
+                is OperationResult.Success -> {
+                    // El formulario se limpia recién cuando la escritura quedó confirmada.
+                    draftState.update {
+                        it.copy(
+                            amountInput = "",
+                            descriptionInput = "",
+                            selectedTagId = null,
+                            isSubmitting = false
+                        )
+                    }
+                }
+
+                is OperationResult.Rejected -> {
+                    draftState.update { it.copy(isSubmitting = false) }
+                    _events.emit(
+                        ShoppingUiEvent.ShowMessage("La compra ya no está activa; no se guardó el producto")
                     )
                 }
-            } catch (_: Exception) {
-                draftState.update { it.copy(isSubmitting = false) }
-                _events.emit(ShoppingUiEvent.ShowMessage("No se pudo guardar el producto"))
+
+                is OperationResult.Failure -> {
+                    draftState.update { it.copy(isSubmitting = false) }
+                    _events.emit(ShoppingUiEvent.ShowMessage("No se pudo guardar el producto"))
+                }
             }
         }
     }
 
     fun onIncrementQuantity(item: ShoppingItem) {
         viewModelScope.launch {
-            repository.updateItemQuantity(item.id, item.quantity.add(BigDecimal.ONE))
+            // El delta se aplica en el repositorio sobre la cantidad leída de la BD,
+            // para que dos toques rápidos no se pisen.
+            val result = repository.adjustItemQuantity(item.id, BigDecimal.ONE)
+            if (result !is OperationResult.Success) {
+                _events.emit(ShoppingUiEvent.ShowMessage("No se pudo actualizar la cantidad"))
+            }
         }
     }
 
     fun onRaiseQuantityToTwo(item: ShoppingItem) {
         if (item.quantity >= BigDecimal(2)) return
         viewModelScope.launch {
-            repository.updateItemQuantity(item.id, BigDecimal(2))
+            val result = repository.setItemQuantity(item.id, BigDecimal(2))
+            if (result !is OperationResult.Success) {
+                _events.emit(ShoppingUiEvent.ShowMessage("No se pudo actualizar la cantidad"))
+            }
         }
     }
 
     fun onDecrementQuantity(item: ShoppingItem) {
-        val next = item.quantity.subtract(BigDecimal.ONE)
-        if (next <= BigDecimal.ZERO) return
         viewModelScope.launch {
-            repository.updateItemQuantity(item.id, next)
+            val result = repository.adjustItemQuantity(item.id, BigDecimal.ONE.negate())
+            if (result is OperationResult.Rejected) {
+                // La cantidad ya está en el mínimo permitido (1).
+                return@launch
+            }
+            if (result !is OperationResult.Success) {
+                _events.emit(ShoppingUiEvent.ShowMessage("No se pudo actualizar la cantidad"))
+            }
         }
     }
 
+    /**
+     * Valida la entrada del usuario de forma síncrona y lanza la escritura.
+     * Devuelve `true` solo si la validación pasó; el cierre del diálogo se confirma
+     * después vía [ShoppingUiEvent.ItemUpdated] / [ShoppingUiEvent.ShowMessage].
+     */
     fun onUpdateItem(
         itemId: String,
         rawAmount: String,
@@ -173,22 +219,35 @@ class ShoppingViewModel @Inject constructor(
         description: String,
         tag: Tag?,
         discount: ItemDiscount?,
-        isDiscountActive: Boolean
+        isDiscountActive: Boolean,
+        individualPromotionId: String? = null
     ): Boolean {
-        val parsedPrice = ArsAmountParser.parsePositiveOrNull(rawAmount) ?: return false
+        // D3: el precio es opcional al editar; vacío significa "sin precio".
+        val parsedPrice = if (rawAmount.isBlank()) null else ArsAmountParser.parsePositiveOrNull(rawAmount)
+        if (rawAmount.isNotBlank() && parsedPrice == null) return false
         val parsedQty = rawQuantity.trim().replace(',', '.').toBigDecimalOrNull()
             ?.takeIf { it > BigDecimal.ZERO } ?: return false
 
         viewModelScope.launch {
-            repository.updateItemDetails(
+            val result = repository.updateItemDetails(
                 itemId = itemId,
                 unitPrice = parsedPrice,
                 quantity = parsedQty,
                 description = description,
                 tag = tag,
                 discount = discount,
-                isDiscountActive = isDiscountActive
+                isDiscountActive = isDiscountActive,
+                individualPromotionId = individualPromotionId
             )
+            when (result) {
+                is OperationResult.Success -> _events.emit(ShoppingUiEvent.ItemUpdated)
+                is OperationResult.Rejected -> _events.emit(
+                    ShoppingUiEvent.ShowMessage("La compra ya no está activa; no se guardaron los cambios")
+                )
+                is OperationResult.Failure -> _events.emit(
+                    ShoppingUiEvent.ShowMessage("No se pudieron guardar los cambios")
+                )
+            }
         }
         return true
     }
@@ -218,7 +277,10 @@ class ShoppingViewModel @Inject constructor(
         val clean = name.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            val created = repository.createOrGetTag(clean)
+            val existingTags = uiState.value.session?.allTags.orEmpty()
+            // Color rotativo de la paleta desaturada, evitando repetir el último usado.
+            val nextColor = TagPalette[existingTags.size % TagPalette.size]
+            val created = repository.createOrGetTag(clean, nextColor)
             if (assignToQuickInput) {
                 draftState.update { it.copy(selectedTagId = created.id) }
             }
@@ -248,10 +310,18 @@ class ShoppingViewModel @Inject constructor(
     fun onSelectPromotion(promotionId: String?) {
         val listId = uiState.value.session?.list?.id ?: return
         viewModelScope.launch {
-            repository.setListPromotion(listId, promotionId)
+            val result = repository.setListPromotion(listId, promotionId)
+            if (result !is OperationResult.Success) {
+                _events.emit(ShoppingUiEvent.ShowMessage("No se pudo aplicar la promoción"))
+            }
         }
     }
 
+    /**
+     * Valida la entrada del usuario de forma síncrona y lanza la escritura.
+     * Devuelve `true` solo si la validación pasó; el cierre del formulario se confirma
+     * después vía [ShoppingUiEvent.PromotionSaved] / [ShoppingUiEvent.ShowMessage].
+     */
     fun onSavePromotion(
         existingId: String?,
         name: String,
@@ -285,8 +355,15 @@ class ShoppingViewModel @Inject constructor(
             repository.savePromotion(promotion)
             val session = uiState.value.session
             if (applyToCurrentList && session?.list?.status == ListStatus.ACTIVE) {
-                repository.setListPromotion(session.list.id, promotion.id)
+                val applied = repository.setListPromotion(session.list.id, promotion.id)
+                if (applied !is OperationResult.Success) {
+                    _events.emit(
+                        ShoppingUiEvent.ShowMessage("La promoción se guardó pero no se pudo aplicar a la compra")
+                    )
+                    return@launch
+                }
             }
+            _events.emit(ShoppingUiEvent.PromotionSaved)
         }
         return true
     }
@@ -303,6 +380,11 @@ class ShoppingViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Valida la entrada del usuario de forma síncrona y lanza la escritura.
+     * Devuelve `true` solo si la validación pasó; el cierre del diálogo se confirma
+     * después vía [ShoppingUiEvent.ListFinalized] / [ShoppingUiEvent.ShowMessage].
+     */
     fun onFinalizeCurrentList(rawRealTicketTotal: String): Boolean {
         val session = uiState.value.session ?: return false
         if (session.list.status != ListStatus.ACTIVE) return false
@@ -314,8 +396,16 @@ class ShoppingViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            repository.finalizeList(session.list.id, realTicket)
-            _events.emit(ShoppingUiEvent.ShowMessage("Compra finalizada (solo lectura)"))
+            val result = repository.finalizeList(session.list.id, realTicket)
+            when (result) {
+                is OperationResult.Success -> _events.emit(ShoppingUiEvent.ListFinalized)
+                is OperationResult.Rejected -> _events.emit(
+                    ShoppingUiEvent.ShowMessage("La compra ya no está activa; no se pudo finalizar")
+                )
+                is OperationResult.Failure -> _events.emit(
+                    ShoppingUiEvent.ShowMessage("No se pudo finalizar la compra")
+                )
+            }
         }
         return true
     }

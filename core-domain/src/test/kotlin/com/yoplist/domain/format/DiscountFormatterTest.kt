@@ -23,6 +23,11 @@ class DiscountFormatterTest {
             "-70% 2da u.",
             DiscountFormatter.shortLabel(ItemDiscount.SecondUnitPercentage(BigDecimal("70")))
         )
-        assertEquals("2x1", DiscountFormatter.shortLabel(ItemDiscount.TwoForOne))
+        assertEquals(
+            "-50% 3ra u.",
+            DiscountFormatter.shortLabel(ItemDiscount.ThirdUnitPercentage(BigDecimal("50")))
+        )
+        assertEquals("2x1", DiscountFormatter.shortLabel(ItemDiscount.BuyNPayM.TWO_FOR_ONE))
+        assertEquals("3x2", DiscountFormatter.shortLabel(ItemDiscount.BuyNPayM(buy = 3, pay = 2)))
     }
 }

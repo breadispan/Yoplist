@@ -38,25 +38,32 @@ interface ShoppingRepository {
 
     suspend fun addItem(
         listId: String,
-        unitPrice: Money,
+        unitPrice: Money?,
         quantity: BigDecimal = BigDecimal.ONE,
         description: String? = null,
         tag: Tag? = null,
         inputSource: InputSource = InputSource.MANUAL
-    )
+    ): OperationResult
 
-    suspend fun updateItemQuantity(itemId: String, newQuantity: BigDecimal)
+    /**
+     * Suma o resta [delta] a la cantidad actual leída dentro de la transacción,
+     * para que los toques rápidos y repetidos no se pisen entre sí.
+     */
+    suspend fun adjustItemQuantity(itemId: String, delta: BigDecimal): OperationResult
+    suspend fun setItemQuantity(itemId: String, newQuantity: BigDecimal): OperationResult
     suspend fun updateItemDetails(
         itemId: String,
-        unitPrice: Money,
+        unitPrice: Money?,
         quantity: BigDecimal,
         description: String?,
         tag: Tag?,
         discount: ItemDiscount? = null,
-        isDiscountActive: Boolean = true
-    )
+        isDiscountActive: Boolean = true,
+        individualPromotionId: String? = null
+    ): OperationResult
 
     suspend fun toggleItemDiscount(itemId: String)
+    suspend fun setIndividualPromotion(itemId: String, promotionId: String?): OperationResult
     suspend fun deleteItem(itemId: String): DeletedItemRecord?
     suspend fun restoreItem(record: DeletedItemRecord)
 
@@ -64,11 +71,11 @@ interface ShoppingRepository {
     suspend fun renameTag(tagId: String, newName: String)
     suspend fun deleteTag(tagId: String)
 
-    suspend fun setListPromotion(listId: String, promotionId: String?)
+    suspend fun setListPromotion(listId: String, promotionId: String?): OperationResult
     suspend fun savePromotion(promotion: PaymentPromotion)
     suspend fun archivePromotion(promotionId: String)
 
-    suspend fun finalizeList(listId: String, realTicketTotal: Money? = null)
+    suspend fun finalizeList(listId: String, realTicketTotal: Money? = null): OperationResult
     suspend fun reopenList(listId: String)
     suspend fun archiveList(listId: String)
     suspend fun unarchiveList(listId: String)

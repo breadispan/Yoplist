@@ -30,7 +30,7 @@ data class ShoppingItemEntity(
     @PrimaryKey
     val id: String,
     val listId: String,
-    val unitPriceCents: Long,
+    val unitPriceCents: Long?,
     val quantityDecimal: String,
     val description: String?,
     val tagId: String?,
@@ -39,6 +39,7 @@ data class ShoppingItemEntity(
     val discountValue: String?,
     val discountPerUnit: Boolean,
     val isDiscountActive: Boolean,
+    val individualPromotionId: String?,
     val inputSource: String,
     val needsReview: Boolean,
     val createdAt: Long,

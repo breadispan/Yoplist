@@ -18,6 +18,8 @@ import java.math.BigDecimal
 private const val DISCOUNT_PERCENTAGE = "PERCENTAGE"
 private const val DISCOUNT_FIXED = "FIXED"
 private const val DISCOUNT_SECOND_UNIT = "SECOND_UNIT_PERCENTAGE"
+private const val DISCOUNT_THIRD_UNIT = "THIRD_UNIT_PERCENTAGE"
+private const val DISCOUNT_BUY_N_PAY_M = "BUY_N_PAY_M"
 private const val DISCOUNT_TWO_FOR_ONE = "TWO_FOR_ONE"
 
 fun ShoppingListEntity.toDomain(): ShoppingList = ShoppingList(
@@ -62,13 +64,14 @@ fun PaymentPromotion.toEntity(isArchived: Boolean = false): PaymentPromotionEnti
 
 fun ShoppingItemEntity.toDomain(): ShoppingItem = ShoppingItem(
     id = id,
-    unitPrice = Money(unitPriceCents),
+    unitPrice = unitPriceCents?.let(::Money),
     quantity = BigDecimal(quantityDecimal),
     description = description,
     tagId = tagId,
     tagName = tagNameSnapshot,
     discount = decodeDiscount(discountType, discountValue, discountPerUnit),
     isDiscountActive = isDiscountActive,
+    individualPromotionId = individualPromotionId,
     inputSource = InputSource.valueOf(inputSource),
     needsReview = needsReview
 )
@@ -82,7 +85,7 @@ fun ShoppingItem.toEntity(
     return ShoppingItemEntity(
         id = id,
         listId = listId,
-        unitPriceCents = unitPrice.cents,
+        unitPriceCents = unitPrice?.cents,
         quantityDecimal = quantity.stripTrailingZeros().toPlainString(),
         description = description,
         tagId = tagId,
@@ -91,6 +94,7 @@ fun ShoppingItem.toEntity(
         discountValue = value,
         discountPerUnit = perUnit,
         isDiscountActive = isDiscountActive,
+        individualPromotionId = individualPromotionId,
         inputSource = inputSource.name,
         needsReview = needsReview,
         createdAt = createdAt,
@@ -106,7 +110,17 @@ private fun decodeDiscount(
     DISCOUNT_PERCENTAGE -> value?.let { ItemDiscount.Percentage(BigDecimal(it)) }
     DISCOUNT_FIXED -> value?.toLongOrNull()?.let { ItemDiscount.FixedAmount(Money(it), perUnit) }
     DISCOUNT_SECOND_UNIT -> value?.let { ItemDiscount.SecondUnitPercentage(BigDecimal(it)) }
-    DISCOUNT_TWO_FOR_ONE -> ItemDiscount.TwoForOne
+    DISCOUNT_THIRD_UNIT -> value?.let { ItemDiscount.ThirdUnitPercentage(BigDecimal(it)) }
+    DISCOUNT_BUY_N_PAY_M -> value?.let { raw ->
+        val parts = raw.split("x")
+        if (parts.size == 2) {
+            ItemDiscount.BuyNPayM(buy = parts[0].toInt(), pay = parts[1].toInt())
+        } else {
+            null
+        }
+    }
+    // Compatibilidad con filas persistidas antes de la v2.
+    DISCOUNT_TWO_FOR_ONE -> ItemDiscount.BuyNPayM.TWO_FOR_ONE
     else -> null
 }
 
@@ -122,6 +136,9 @@ private fun encodeDiscount(discount: ItemDiscount?): Triple<String?, String?, Bo
         is ItemDiscount.SecondUnitPercentage ->
             Triple(DISCOUNT_SECOND_UNIT, discount.percent.stripTrailingZeros().toPlainString(), false)
 
-        ItemDiscount.TwoForOne ->
-            Triple(DISCOUNT_TWO_FOR_ONE, null, false)
+        is ItemDiscount.ThirdUnitPercentage ->
+            Triple(DISCOUNT_THIRD_UNIT, discount.percent.stripTrailingZeros().toPlainString(), false)
+
+        is ItemDiscount.BuyNPayM ->
+            Triple(DISCOUNT_BUY_N_PAY_M, "${discount.buy}x${discount.pay}", false)
     }

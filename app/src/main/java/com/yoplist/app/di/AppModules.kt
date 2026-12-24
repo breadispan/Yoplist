@@ -29,7 +29,9 @@ object DatabaseModule {
             context,
             YoplistDatabase::class.java,
             "yoplist.db"
-        ).build()
+        )
+            .addMigrations(*YoplistDatabase.ALL_MIGRATIONS)
+            .build()
 
     @Provides
     fun provideShoppingListDao(db: YoplistDatabase): ShoppingListDao = db.shoppingListDao()

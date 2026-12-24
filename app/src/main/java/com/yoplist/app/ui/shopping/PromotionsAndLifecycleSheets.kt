@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -27,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -111,8 +114,8 @@ fun PromotionsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -125,14 +128,17 @@ fun PromotionsSheet(
                     } else {
                         "Medios de pago y promos"
                     },
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 if (!showForm) {
-                    Button(onClick = { openForm(null) }) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Nueva")
+                    // B1: círculo pequeño con únicamente el signo +.
+                    FilledIconButton(
+                        onClick = { openForm(null) },
+                        shape = CircleShape,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Nueva promoción")
                     }
                 }
             }
@@ -282,16 +288,17 @@ fun PromotionsSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Sin promoción:", style = MaterialTheme.typography.bodyMedium)
+                            Text("Sin promoción:", style = MaterialTheme.typography.bodySmall)
                             Text(
                                 ArsMoneyFormatter.format(baselineSummary.subtotalAfterIndividual),
+                                style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -300,9 +307,10 @@ fun PromotionsSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("En caja (${activePromotion.name}):", style = MaterialTheme.typography.bodyMedium)
+                                Text("En caja (${activePromotion.name}):", style = MaterialTheme.typography.bodySmall)
                                 Text(
                                     ArsMoneyFormatter.format(baseSummary.checkoutTotal),
+                                    style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -317,28 +325,29 @@ fun PromotionsSheet(
                                         } else {
                                             "Reintegro estimado:"
                                         },
-                                        style = MaterialTheme.typography.bodyMedium
+                                        style = MaterialTheme.typography.bodySmall
                                     )
                                     Text(
                                         text = "+${ArsMoneyFormatter.format(baseSummary.estimatedCashback)}",
                                         color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
                             }
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 1.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
                                     "Costo neto estimado:",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     ArsMoneyFormatter.format(baseSummary.estimatedNetCost),
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -351,7 +360,7 @@ fun PromotionsSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(260.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     item(key = "none") {
                         val selected = activePromotion == null
@@ -369,12 +378,13 @@ fun PromotionsSheet(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     "Sin promoción aplicada",
+                                    style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                                 )
                                 if (selected) {
@@ -410,38 +420,43 @@ fun PromotionsSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = promo.name,
-                                        style = MaterialTheme.typography.bodyLarge,
+                                        style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
                                         text = "${promo.percent.stripTrailingZeros().toPlainString()}% $modeLabel$capLabel",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     if (preview != null && baseSummary.subtotalAfterIndividual > Money.ZERO) {
                                         Text(
                                             text = "Neto est.: ${ArsMoneyFormatter.format(preview.estimatedNetCost)}",
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                     }
                                 }
                                 Row {
-                                    IconButton(onClick = { openForm(promo) }) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Editar promo")
+                                    IconButton(onClick = { openForm(promo) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            contentDescription = "Editar promo",
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
-                                    IconButton(onClick = { onArchivePromotion(promo.id) }) {
+                                    IconButton(onClick = { onArchivePromotion(promo.id) }, modifier = Modifier.size(32.dp)) {
                                         Icon(
                                             Icons.Default.DeleteOutline,
                                             contentDescription = "Archivar promo",
-                                            tint = MaterialTheme.colorScheme.error
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -488,7 +503,7 @@ fun FinalizePurchaseDialog(
                         ticketInput = it.filter { ch -> ch.isDigit() || ch == ',' || ch == '.' }
                         errorText = null
                     },
-                    label = { Text("Total real del ticket $ (opcional)") },
+                    label = { Text("Ingresa el monto del ticket o finaliza") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     isError = errorText != null,
